@@ -556,8 +556,8 @@ const KIND = {past:'ไปมาแล้ว', upcoming:'กำลังจะ�
 const CATS = ['ที่พัก','เดินทาง','อาหาร','เที่ยว/ตั๋ว','ช้อปปิ้ง','อื่นๆ'];
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2,6);
 
-const LEAVE = {AL:'ลาพักร้อน', comp:'หยุดชดเชย', off:'วันหยุด'};
-const LEAVE_SHORT = {AL:'ลา', comp:'ชดเชย', off:'หยุด'};
+const LEAVE = {AL:'ลาพักร้อน', comp:'หยุดชดเชย', sick:'ลาป่วย', off:'วันหยุด'};
+const LEAVE_SHORT = {AL:'ลา', comp:'ชดเชย', sick:'ป่วย', off:'หยุด'};
 const SHOP_CATS = ['ของใช้ในบ้าน','ของกิน','เสื้อผ้า','ของใช้ส่วนตัว','เครื่องใช้ไฟฟ้า','ของขวัญ','อื่นๆ'];
 const WORK = {onsite:'onsite', oncall:'Oncall', office:'ออฟฟิศ', wfh:'WFH'};
 /* Jay's codes: "HSST HTT Oncall" = at the HSST office, on call for HTT; "ABC HTT Oncall" = onsite at ABC, on call for HTT; "HTT" = onsite at HTT; "HSST" = office */
@@ -588,7 +588,7 @@ let db = null, user = null, assets = null;
 const LKEY = 'our-trips-journal';
 const local = {
   load(){ try { return JSON.parse(localStorage.getItem(LKEY) || '{}') || {}; } catch { return {}; } },
-  save(){ try { localStorage.setItem(LKEY, JSON.stringify({trips:S.trips, expenses:S.expenses, photos:S.photos, leaves:S.leaves, shopping:S.shopping})); } catch {} }
+  save(){ try { localStorage.setItem(LKEY, JSON.stringify({trips:S.trips, expenses:S.expenses, photos:S.photos, leaves:S.leaves, shopping:S.shopping, work:S.work})); } catch {} }
 };
 const chains = {};
 function queue(key, fn){
@@ -1042,7 +1042,7 @@ async function deleteTrip(t){
 const shopBought = () => S.shopping.filter(x => x.status === 'bought' && x.date);
 const tripOn = ds => S.trips.find(t => t.start && !t.wish && t.start <= ds && (t.end||t.start) >= ds);
 function tripChoices(){ return S.trips.filter(t => t.start && !t.wish).sort((a,b) => b.start.localeCompare(a.start)).slice(0, 30); }
-const realName = id => id === 'split' ? 'ซื้อด้วยกัน' : ((S.profiles[id] && S.profiles[id].name) || shortName(id));
+const realName = id => id === 'split' ? 'ซื้อด้วยกัน' : ((S.profiles[id] && S.profiles[id].name) || ({owner:'Jay', partner:'Nat'})[id] || shortName(id));
 function payerOpts(){
   const ids = people().slice(0,2);
   if (ids.length < 2) ids.push(ids[0] === 'partner' ? 'owner' : 'partner');
@@ -1320,14 +1320,29 @@ function stretches(M){
   if (cur) out.push(cur);
   return out.filter(x => x.n >= 2 && (x.leave > 0 || x.hol > 0));
 }
-function cycleLeave(ds, M){
-  const cur = M.me[ds], order = ['AL','comp','off'];
-  if (!cur) return quiet(store.set('leaves', S.me + '_' + ds, {who:S.me, date:ds, type:'AL', note:'', createdBy:S.me, createdAt:Date.now()}));
-  const i = order.indexOf(cur.type);
-  if (i < order.length - 1) return quiet(store.update('leaves', cur.id, {type: order[i+1]}));
-  return quiet(store.remove('leaves', cur.id));
+/* Jay's days come from his work-schedule file; the calendar edits Nat's ('partner') days. */
+const EDIT_WHO = 'partner';
+const leaveMapFor = (who, M) => isMine({who}) ? M.me : M.pt;
+const workMapFor = (who, M) => isMine({who}) ? M.wme : M.wpt;
+const NAT_STATES = ['none','office','wfh','off','AL','sick'];
+const NAT_LABEL = {none:'ลบ', office:'ออฟฟิศ', wfh:'WFH', off:'หยุด', AL:'ลาพักร้อน', sick:'ลาป่วย'};
+async function cycleNat(ds, M){
+  const who = EDIT_WHO, L = leaveMapFor(who, M)[ds], W = workMapFor(who, M)[ds];
+  const cur = L ? L.type : W ? W.kind : 'none';
+  const next = NAT_STATES[(NAT_STATES.indexOf(cur) + 1) % NAT_STATES.length];
+  const base = {who, date:ds, createdBy:S.me, createdAt:Date.now()};
+  if (next === 'office' || next === 'wfh') {
+    if (L) await quiet(store.remove('leaves', L.id));
+    await quiet(store.set('work', W ? W.id : who + '_' + ds, {...base, kind:next, raw: next === 'office' ? 'O' : 'W', source:'app'}));
+  } else if (next === 'none') {
+    if (L) await quiet(store.remove('leaves', L.id));
+    if (W) await quiet(store.remove('work', W.id));
+  } else {
+    await quiet(store.set('leaves', L ? L.id : who + '_' + ds, {...base, type:next, note: L && L.note || ''}));
+  }
 }
 async function bulkAdd(b, M){
+  const who = b.who || EDIT_WHO, map = leaveMapFor(who, M);
   if (!b.from) { toast('เลือกวันเริ่มก่อน'); return; }
   const to = b.to && b.to >= b.from ? b.to : b.from;
   const days = [];
@@ -1337,10 +1352,10 @@ async function bulkAdd(b, M){
   }
   let n = 0;
   for (const ds of days) {
-    const ex = M.me[ds], data = {who: ex ? ex.who : S.me, date:ds, type:b.type, note:(b.note||'').trim().slice(0,80), createdBy:S.me, createdAt:Date.now()};
-    try { await store.set('leaves', ex ? ex.id : S.me + '_' + ds, data); n++; } catch { break; }
+    const ex = map[ds], data = {who, date:ds, type:b.type, note:(b.note||'').trim().slice(0,80), createdBy:S.me, createdAt:Date.now()};
+    try { await store.set('leaves', ex ? ex.id : who + '_' + ds, data); n++; } catch { break; }
   }
-  if (n) { toast('เพิ่มวัน' + LEAVE[b.type] + ' ' + n + ' วันแล้ว'); b.note = ''; render(); }
+  if (n) { toast('เพิ่ม' + LEAVE[b.type] + 'ของ ' + realName(who) + ' ' + n + ' วันแล้ว'); b.note = ''; render(); }
 }
 function rangeLabel(a, b){
   const A = parse(a), B = parse(b);
@@ -1370,7 +1385,7 @@ function renderFree(){
     const wm = !inf.wk && !inf.m ? M.wme[ds] : null, wp = !inf.wk && !inf.p ? M.wpt[ds] : null;
     const lab = fFull.format(new Date(yy,mo,d)) + (inf.hol ? ' · ' + (inf.hol.name || 'วันหยุดราชการ') : '') + (inf.m ? ' · ฉัน ' + LEAVE[inf.m.type] : '') + (inf.p ? ' · ' + ptName + ' ' + LEAVE[inf.p.type] : '') + (wm ? ' · ฉัน ' + workLong(wm) : '') + (wp ? ' · ' + ptName + ' ' + workLong(wp) : '') + (inf.leaveBoth ? ' · ว่างตรงกัน' : '');
     g.append(h('button',{type:'button',class:cls,'aria-label':lab,title:[inf.hol&&inf.hol.name, inf.m&&inf.m.note, inf.p&&inf.p.note, wm&&('ฉัน: '+workLong(wm)), wp&&(ptName+': '+workLong(wp))].filter(Boolean).join(' / ')||null,disabled:ro,
-      onclick:()=>cycleLeave(ds, M)},
+      onclick:()=>cycleNat(ds, M)},
       h('span',{text:d}),
       h('div',{class:'tags'},
         inf.hol ? h('span',{class:'tg hol',text:'หยุด'}) : null,
@@ -1383,7 +1398,7 @@ function renderFree(){
     h('span',{}, h('i',{class:'sw me'}),'วันลาของฉัน'), h('span',{}, h('i',{class:'sw pt'}),'วันลาของ' + ptName),
     h('span',{}, h('i',{class:'sw wme'}),'ฉันทำงาน'), h('span',{}, h('i',{class:'sw wpt'}),ptName + 'ทำงาน'),
     h('span',{}, h('i',{class:'sw both'}),'ลาตรงกัน'), h('span',{}, h('i',{class:'sw wk'}),'เสาร์-อาทิตย์'), h('span',{}, h('i',{class:'sw hol'}),'วันหยุดราชการ')),
-    ro ? null : h('p',{style:'margin:8px 0 0;font-size:13px;color:var(--muted)',text:'แตะวันเพื่อใส่วันลาของคุณ แตะซ้ำเพื่อเปลี่ยน: ลาพักร้อน → หยุดชดเชย → วันหยุด → ลบ'}));
+    ro ? null : h('p',{style:'margin:8px 0 0;font-size:13px;color:var(--muted)',text:'แตะวันเพื่อแก้ตารางของ ' + realName(EDIT_WHO) + ' แตะซ้ำเพื่อเปลี่ยน: ' + NAT_STATES.slice(1).concat('none').map(k => NAT_LABEL[k]).join(' → ') + ' · ย้ายวันหยุด: แตะวันเดิมให้เป็นวันทำงาน แล้วแตะวันใหม่ให้เป็น “หยุด” · ตารางของ ' + realName('owner') + ' ดึงจากไฟล์ตารางงาน'}));
 
   // stretches
   const st = stretches(M).slice(0, 8);
@@ -1397,11 +1412,12 @@ function renderFree(){
   // bulk add
   let bulk = null;
   if (!ro) {
-    const b = S.bulk || (S.bulk = {from:'', to:'', type:'AL', note:'', skipWk:true});
+    const b = S.bulk || (S.bulk = {from:'', to:'', type:'AL', note:'', skipWk:true, who:EDIT_WHO});
     const bind = f => e => { b[f] = e.target.type === 'checkbox' ? e.target.checked : e.target.value; };
     bulk = h('form',{class:'panel',onsubmit:e=>{e.preventDefault(); bulkAdd(b, M);}},
       h('h3',{class:'sm',text:'ใส่วันลาทีละหลายวัน'}),
       h('div',{class:'bulk'},
+        h('div',{class:'field'}, h('label',{for:'bk-who',text:'ของใคร'}), h('select',{id:'bk-who',onchange:bind('who')}, ['partner','owner'].map(w => h('option',{value:w,selected:w===(b.who||EDIT_WHO)},realName(w))))),
         h('div',{class:'field'}, h('label',{for:'bk-from',text:'ตั้งแต่'}), h('input',{id:'bk-from',type:'date',value:b.from,onchange:bind('from')})),
         h('div',{class:'field'}, h('label',{for:'bk-to',text:'ถึง'}), h('input',{id:'bk-to',type:'date',value:b.to,onchange:bind('to')})),
         h('div',{class:'field'}, h('label',{for:'bk-type',text:'ประเภท'}), h('select',{id:'bk-type',onchange:bind('type')}, Object.entries(LEAVE).map(([k,v]) => h('option',{value:k,selected:k===b.type},v)))),
@@ -1417,7 +1433,7 @@ function renderFree(){
       h('span',{class:'tg ' + (who === 'me' ? 'me' : 'pt'),style:'font-size:12px;padding:1px 6px',text:LEAVE[l.type] || l.type}),
       h('div',{}, h('div',{text:fFull.format(parse(l.date))}), l.note ? h('div',{class:'sub',text:l.note}) : null),
       inf.leaveBoth || inf.wk ? h('span',{class:'badge ok',text:'ว่างตรงกัน'}) : h('span',{class:'badge wait',text:(who === 'me' ? ptName : 'ฉัน') + 'ยังไม่ลา'}),
-      (who === 'me' && !ro) ? h('button',{type:'button',class:'x','aria-label':'ลบวันลา',onclick:()=>quiet(store.remove('leaves', l.id))},'×') : h('span'));
+      !ro ? h('button',{type:'button',class:'x','aria-label':'ลบวันลา',onclick:()=>{ const {id, ...rest} = l; quiet(store.remove('leaves', id)); toast('ลบ' + (LEAVE[l.type]||'วันลา') + ' ' + fDay.format(parse(l.date)) + ' แล้ว', 'เลิกทำ', () => quiet(store.set('leaves', id, rest))); }},'×') : h('span'));
   });
   const mineL = upcoming(M.me, 'me'), ptL = upcoming(M.pt, 'pt');
   const lists = h('div',{class:'split'},
