@@ -393,6 +393,9 @@ h3.sm{font-size:15px;margin-bottom:10px}
 .tg.me{background:var(--accent-soft);color:var(--accent)}
 .tg.pt{background:var(--sky-soft);color:var(--sky)}
 .tg.hol{background:var(--amber-soft);color:var(--amber)}
+.tg.wme,.tg.wpt{background:transparent;border:1px dashed currentColor;font-weight:500;opacity:.8}
+.tg.wme{color:var(--accent)}.tg.wpt{color:var(--sky)}
+.sw.wme{border:1px dashed var(--accent)}.sw.wpt{border:1px dashed var(--sky)}
 .fc.both .tg{background:rgba(255,255,255,.22);color:inherit}
 .sw{width:12px;height:12px;border-radius:3px;display:inline-block}
 .sw.me{background:var(--accent-soft);border:1px solid var(--accent)}.sw.pt{background:var(--sky-soft);border:1px solid var(--sky)}
@@ -556,7 +559,26 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2,6
 const LEAVE = {AL:'ลาพักร้อน', comp:'หยุดชดเชย', off:'วันหยุด'};
 const LEAVE_SHORT = {AL:'ลา', comp:'ชดเชย', off:'หยุด'};
 const SHOP_CATS = ['ของใช้ในบ้าน','ของกิน','เสื้อผ้า','ของใช้ส่วนตัว','เครื่องใช้ไฟฟ้า','ของขวัญ','อื่นๆ'];
-const S = { trips:[], expenses:[], photos:[], leaves:[], holidays:[], shopping:[], shopMonth:null, shopBuy:null, spendView:'all', isOwner:false, fcal:null, bulk:null, members:{}, me:null, profiles:{}, tab:'past', cal:null, editing:null,
+const WORK = {onsite:'onsite', oncall:'Oncall', office:'ออฟฟิศ', wfh:'WFH'};
+/* Jay's codes: "HSST HTT Oncall" = at the HSST office, on call for HTT; "ABC HTT Oncall" = onsite at ABC, on call for HTT; "HTT" = onsite at HTT; "HSST" = office */
+function workParts(w){
+  const t = String(w.raw || w.place || '').trim().split(/\s+/).filter(Boolean);
+  const oc = t.findIndex(x => /^on-?call$/i.test(x));
+  if (w.kind !== 'oncall' || oc < 0) return {at: w.place || t.join(' '), forWho: ''};
+  return {at: t.slice(0, Math.max(0, oc - 1)).join(' '), forWho: oc > 0 ? t[oc - 1] : ''};
+}
+const placeText = p => !p ? '' : /^HSST$/i.test(p) ? 'เข้า office HSST' : 'onsite ' + p;
+const workShort = w => {
+  if (w.kind === 'oncall') { const x = workParts(w); return (x.forWho ? x.forWho + ' ' : '') + 'Oncall'; }
+  if (w.kind === 'onsite') return /^HSST$/i.test(w.place || '') ? 'office' : (w.place || 'onsite');
+  return WORK[w.kind] || w.raw || 'ทำงาน';
+};
+const workLong = w => {
+  if (w.kind === 'oncall') { const x = workParts(w); return [placeText(x.at), 'Oncall ของ ' + (x.forWho || 'ลูกค้า')].filter(Boolean).join(' · '); }
+  if (w.kind === 'onsite') return placeText(w.place) || 'ทำงาน';
+  return w.kind === 'office' ? 'เข้าออฟฟิศ' : w.kind === 'wfh' ? 'ทำงานที่บ้าน' : (w.raw || 'ทำงาน');
+};
+const S = { trips:[], expenses:[], photos:[], leaves:[], holidays:[], work:[], shopping:[], shopMonth:null, shopBuy:null, spendView:'all', isOwner:false, fcal:null, bulk:null, members:{}, me:null, profiles:{}, tab:'past', cal:null, editing:null,
   openCk:new Set(), openEx:new Set(), confirmDel:null, readOnly:false, mode:'loading', drafts:{},
   year:today().getFullYear(), selMonth:null, uploading:{}, lightbox:null, lbConfirm:false, byTrip:{} };
 { const t = today(); S.cal = new Date(t.getFullYear(), t.getMonth(), 1); S.fcal = new Date(t.getFullYear(), t.getMonth(), 1); }
@@ -612,7 +634,7 @@ async function init(){
   if (!db) {
     const L = local.load();
     S.mode = 'local'; S.me = 'local-me'; S.members = {'local-me':1};
-    S.trips = L.trips || []; S.expenses = L.expenses || []; S.photos = L.photos || []; S.leaves = L.leaves || []; S.holidays = L.holidays || []; S.shopping = L.shopping || []; S.isOwner = true;
+    S.trips = L.trips || []; S.expenses = L.expenses || []; S.photos = L.photos || []; S.leaves = L.leaves || []; S.holidays = L.holidays || []; S.shopping = L.shopping || []; S.work = L.work || []; S.isOwner = true;
     render(); return;
   }
   S.me = user ? await user.id() : null;
@@ -637,6 +659,7 @@ async function init(){
   db.collection('photos').onSnapshot(snap => { S.photos = snap.docs.map(d => ({id:d.id, ...d.data()})); render(); }, () => {});
   db.collection('leaves').onSnapshot(snap => { S.leaves = snap.docs.map(d => ({id:d.id, ...d.data()})); render(); }, () => {});
   db.collection('holidays').onSnapshot(snap => { S.holidays = snap.docs.map(d => ({id:d.id, ...d.data()})); render(); }, () => {});
+  db.collection('work').onSnapshot(snap => { S.work = snap.docs.map(d => ({id:d.id, ...d.data()})); render(); }, () => {});
   db.collection('shopping').onSnapshot(snap => { S.shopping = snap.docs.map(d => ({id:d.id, ...d.data()})); render(); }, () => {});
   db.doc('meta/members').onSnapshot(x => { S.members = x.exists ? {...(x.data().ids || {})} : {}; render(); refreshProfiles(); }, () => {});
 }
@@ -1276,10 +1299,11 @@ function jumpTo(t){
 /* ---------- leave days / both free ---------- */
 const isMine = l => l.who === S.me || (l.who === 'owner' && S.isOwner) || (l.who === 'partner' && !S.isOwner && !!S.me);
 function leaveMaps(){
-  const me = {}, pt = {}, hol = {};
+  const me = {}, pt = {}, hol = {}, wme = {}, wpt = {};
   for (const l of S.leaves) { if (!l.date) continue; (isMine(l) ? me : pt)[l.date] = l; }
   for (const x of S.holidays) if (x.date) hol[x.date] = x;
-  return {me, pt, hol};
+  for (const w of S.work) { if (!w.date) continue; (isMine(w) ? wme : wpt)[w.date] = w; }
+  return {me, pt, hol, wme, wpt};
 }
 function dayInfo(ds, M){
   const d = parse(ds), we = d.getDay() === 0 || d.getDay() === 6, hol = M.hol[ds], wk = we || !!hol, m = M.me[ds], p = M.pt[ds];
@@ -1343,17 +1367,21 @@ function renderFree(){
   for (let d=1; d<=days; d++) {
     const ds = iso(new Date(yy,mo,d)), inf = dayInfo(ds, M);
     const cls = 'fc' + (inf.leaveBoth ? ' both' : inf.wk ? ' wk' : '') + (ds < tIso ? ' past' : '') + (ds === tIso ? ' today' : '');
-    const lab = fFull.format(new Date(yy,mo,d)) + (inf.hol ? ' · ' + (inf.hol.name || 'วันหยุดราชการ') : '') + (inf.m ? ' · ฉัน ' + LEAVE[inf.m.type] : '') + (inf.p ? ' · ' + ptName + ' ' + LEAVE[inf.p.type] : '') + (inf.leaveBoth ? ' · ว่างตรงกัน' : '');
-    g.append(h('button',{type:'button',class:cls,'aria-label':lab,title:[inf.hol&&inf.hol.name, inf.m&&inf.m.note, inf.p&&inf.p.note].filter(Boolean).join(' / ')||null,disabled:ro,
+    const wm = !inf.wk && !inf.m ? M.wme[ds] : null, wp = !inf.wk && !inf.p ? M.wpt[ds] : null;
+    const lab = fFull.format(new Date(yy,mo,d)) + (inf.hol ? ' · ' + (inf.hol.name || 'วันหยุดราชการ') : '') + (inf.m ? ' · ฉัน ' + LEAVE[inf.m.type] : '') + (inf.p ? ' · ' + ptName + ' ' + LEAVE[inf.p.type] : '') + (wm ? ' · ฉัน ' + workLong(wm) : '') + (wp ? ' · ' + ptName + ' ' + workLong(wp) : '') + (inf.leaveBoth ? ' · ว่างตรงกัน' : '');
+    g.append(h('button',{type:'button',class:cls,'aria-label':lab,title:[inf.hol&&inf.hol.name, inf.m&&inf.m.note, inf.p&&inf.p.note, wm&&('ฉัน: '+workLong(wm)), wp&&(ptName+': '+workLong(wp))].filter(Boolean).join(' / ')||null,disabled:ro,
       onclick:()=>cycleLeave(ds, M)},
       h('span',{text:d}),
       h('div',{class:'tags'},
         inf.hol ? h('span',{class:'tg hol',text:'หยุด'}) : null,
         inf.m ? h('span',{class:'tg me',text:LEAVE_SHORT[inf.m.type]}) : null,
-        inf.p ? h('span',{class:'tg pt',text:ptName.slice(0,6) + ' ' + LEAVE_SHORT[inf.p.type]}) : null)));
+        inf.p ? h('span',{class:'tg pt',text:ptName.slice(0,6) + ' ' + LEAVE_SHORT[inf.p.type]}) : null,
+        wm ? h('span',{class:'tg wme',text:workShort(wm)}) : null,
+        wp ? h('span',{class:'tg wpt',text:workShort(wp)}) : null)));
   }
   cal.append(g, h('div',{class:'legend'},
     h('span',{}, h('i',{class:'sw me'}),'วันลาของฉัน'), h('span',{}, h('i',{class:'sw pt'}),'วันลาของ' + ptName),
+    h('span',{}, h('i',{class:'sw wme'}),'ฉันทำงาน'), h('span',{}, h('i',{class:'sw wpt'}),ptName + 'ทำงาน'),
     h('span',{}, h('i',{class:'sw both'}),'ลาตรงกัน'), h('span',{}, h('i',{class:'sw wk'}),'เสาร์-อาทิตย์'), h('span',{}, h('i',{class:'sw hol'}),'วันหยุดราชการ')),
     ro ? null : h('p',{style:'margin:8px 0 0;font-size:13px;color:var(--muted)',text:'แตะวันเพื่อใส่วันลาของคุณ แตะซ้ำเพื่อเปลี่ยน: ลาพักร้อน → หยุดชดเชย → วันหยุด → ลบ'}));
 
